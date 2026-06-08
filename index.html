@@ -1,0 +1,1180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Polar Grid Builder — Memphis × Martens</title>
+<style>
+  :root { --ink:#1b1b1b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #ffffff; font-family: "Helvetica Neue", Arial, sans-serif; }
+  #app { position: fixed; inset: 0; }
+  canvas { display: block; }
+  #title {
+    position: fixed; top: 16px; left: 18px; z-index: 10; pointer-events: none;
+    color: var(--ink); line-height: 1.05;
+  }
+  #title h1 { margin: 0; font-size: 22px; letter-spacing: 0.5px; font-weight: 800; }
+  #title p { margin: 2px 0 0; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; opacity: 0.6; }
+  #hint {
+    position: fixed; top: 56px; left: 18px; z-index: 10; pointer-events: none;
+    font-size: 11px; letter-spacing: 0.4px; color: var(--ink); opacity: 0.55;
+  }
+
+  /* lil-gui as a horizontal bar spanning the bottom of the page */
+  .lil-gui.root {
+    position: fixed !important;
+    top: auto; bottom: 0; left: 0; right: 0;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: 44vh;
+    --font-size: 11px;
+    border-top: 2px solid #1b1b1b;
+    display: flex;
+    flex-direction: column;
+  }
+  .lil-gui.root > .title { flex: 0 0 auto; }
+  /* top-level folders flow left-to-right as columns */
+  .lil-gui.root > .children {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 0;
+  }
+  .lil-gui.root > .children > .lil-gui {
+    flex: 1 0 235px;
+    min-width: 215px;
+    margin: 0 !important;
+    border-left: 1px solid rgba(255,255,255,0.12);
+  }
+  /* let a tall column (e.g. Points) scroll inside the bar instead of growing it */
+  .lil-gui.root > .children > .lil-gui > .children {
+    max-height: 38vh;
+    overflow-y: auto;
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+    "lil-gui": "https://unpkg.com/lil-gui@0.19.2/dist/lil-gui.esm.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import GUI from 'lil-gui';
+
+// ----------------------------------------------------------------------------
+// Constants for the polar grid
+// ----------------------------------------------------------------------------
+const RINGS = 5;          // 5 radial subdivisions
+const SPOKES = 5;         // five-point polar grid -> 5 angular spokes
+const GRID_RADIUS = 6;    // outer radius of the grid on the xy plane
+const RING_STEP = GRID_RADIUS / RINGS;
+
+// ----------------------------------------------------------------------------
+// Renderer / scene / camera
+// ----------------------------------------------------------------------------
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#ffffff');
+
+// Cameras: a free perspective camera, plus an orthographic camera used for the
+// four flat fixed views (left / right / top / bottom).
+const TARGET = new THREE.Vector3(0, 1.5, 0);
+const VIEW_SIZE = 11;  // ortho half-height (world units)
+const VIEW_DIST = 60;  // distance of the fixed cameras from the target
+
+function aspect() { return window.innerWidth / window.innerHeight; }
+
+const perspCamera = new THREE.PerspectiveCamera(45, aspect(), 0.1, 300);
+perspCamera.position.set(11, 11, 16);
+
+const orthoCamera = new THREE.OrthographicCamera(
+  -VIEW_SIZE * aspect(), VIEW_SIZE * aspect(), VIEW_SIZE, -VIEW_SIZE, 0.1, 300
+);
+
+let camera = perspCamera;
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.target.copy(TARGET);
+
+function updateOrtho() {
+  const a = aspect();
+  orthoCamera.left = -VIEW_SIZE * a; orthoCamera.right = VIEW_SIZE * a;
+  orthoCamera.top = VIEW_SIZE; orthoCamera.bottom = -VIEW_SIZE;
+  orthoCamera.updateProjectionMatrix();
+}
+
+// Snap to a named view. 'free' returns to the orbitable perspective camera;
+// the others use the flat orthographic camera looking straight down an axis.
+function setView(view) {
+  if (view === 'free') {
+    camera = perspCamera;
+    perspCamera.up.set(0, 1, 0);
+    perspCamera.position.set(11, 11, 16);
+  } else {
+    camera = orthoCamera;
+    updateOrtho();
+    switch (view) {
+      case 'top':    orthoCamera.up.set(0, 0, -1); orthoCamera.position.set(0, VIEW_DIST, 0); break;
+      case 'bottom': orthoCamera.up.set(0, 0, 1);  orthoCamera.position.set(0, -VIEW_DIST, 0); break;
+      case 'left':   orthoCamera.up.set(0, 1, 0);  orthoCamera.position.set(-VIEW_DIST, TARGET.y, 0); break;
+      case 'right':  orthoCamera.up.set(0, 1, 0);  orthoCamera.position.set(VIEW_DIST, TARGET.y, 0); break;
+    }
+  }
+  controls.object = camera;
+  camera.lookAt(TARGET);
+  controls.target.copy(TARGET);
+  controls.update();
+}
+
+// ----------------------------------------------------------------------------
+// Lighting (shadowless)
+// ----------------------------------------------------------------------------
+scene.add(new THREE.HemisphereLight('#ffffff', '#cdbfa6', 0.85));
+const key = new THREE.DirectionalLight('#fff7e8', 1.25);
+key.position.set(8, 14, 10);
+scene.add(key);
+const rim = new THREE.DirectionalLight('#9ad8ff', 0.5);
+rim.position.set(-10, 6, -8);
+scene.add(rim);
+
+// ----------------------------------------------------------------------------
+// World orientation: the polar grid lives on the XY plane, cylinders rise in Z.
+// We tilt a parent group so "up" on screen is +Z while we still author in XY.
+// ----------------------------------------------------------------------------
+const world = new THREE.Group();
+world.rotation.x = -Math.PI / 2; // map model +Z (height) to world +Y (screen up)
+scene.add(world);
+
+// ----------------------------------------------------------------------------
+// Polar grid helper (5 rings + 5 spokes) drawn on the XY plane (z = 0)
+// ----------------------------------------------------------------------------
+const gridGroup = new THREE.Group();
+world.add(gridGroup);
+
+function buildGrid() {
+  gridGroup.clear();
+  const lineMat = new THREE.LineBasicMaterial({ color: '#b9ad97', transparent: true, opacity: 0.9 });
+  const spokeMat = new THREE.LineBasicMaterial({ color: '#8c7f66', transparent: true, opacity: 0.9 });
+
+  // concentric rings
+  for (let r = 1; r <= RINGS; r++) {
+    const radius = r * RING_STEP;
+    const pts = [];
+    const seg = 128;
+    for (let i = 0; i <= seg; i++) {
+      const a = (i / seg) * Math.PI * 2;
+      pts.push(new THREE.Vector3(Math.cos(a) * radius, Math.sin(a) * radius, 0));
+    }
+    gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+  }
+  // spokes — 5 main directions (and faint half-step spokes for the "grid" feel)
+  const spokeCount = SPOKES * 2;
+  for (let s = 0; s < spokeCount; s++) {
+    const a = (s / spokeCount) * Math.PI * 2 + Math.PI / 2; // first spoke points "north"
+    const pts = [
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(Math.cos(a) * GRID_RADIUS, Math.sin(a) * GRID_RADIUS, 0)
+    ];
+    const mat = (s % 2 === 0) ? spokeMat : lineMat;
+    gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
+  }
+  // center dot
+  const dot = new THREE.Mesh(
+    new THREE.CircleGeometry(0.12, 24),
+    new THREE.MeshBasicMaterial({ color: '#8c7f66' })
+  );
+  gridGroup.add(dot);
+}
+buildGrid();
+
+// ----------------------------------------------------------------------------
+// Procedural Memphis textures (Sottsass-inspired) for cylinder skins.
+// Each returns a CanvasTexture with a bold ground + a graphic motif.
+// ----------------------------------------------------------------------------
+const MEMPHIS_PALETTE = ['#F72585', '#4CC9F0', '#FFD166', '#06D6A0', '#FF6B35', '#3A0CA3', '#111111', '#FF99C8'];
+
+function makeCanvas(size = 512) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  return c;
+}
+function pick(arr, exclude) {
+  let v;
+  do { v = arr[Math.floor(Math.random() * arr.length)]; } while (v === exclude);
+  return v;
+}
+
+// motif painters -------------------------------------------------------------
+function paintSquiggle(ctx, s, fg) {
+  ctx.strokeStyle = fg; ctx.lineWidth = s * 0.05; ctx.lineCap = 'round';
+  const rows = 5;
+  for (let r = 0; r < rows; r++) {
+    ctx.beginPath();
+    const y = (r + 0.5) * (s / rows);
+    for (let x = -10; x <= s + 10; x += 4) {
+      const yy = y + Math.sin((x / s) * Math.PI * 6 + r) * (s * 0.045);
+      x === -10 ? ctx.moveTo(x, yy) : ctx.lineTo(x, yy);
+    }
+    ctx.stroke();
+  }
+}
+function paintDots(ctx, s, fg, fg2) {
+  const n = 6, step = s / n, rad = step * 0.26;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    ctx.fillStyle = (i + j) % 2 ? fg : fg2;
+    ctx.beginPath();
+    ctx.arc((i + 0.5) * step, (j + 0.5) * step, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+function paintStripes(ctx, s, fg, fg2) {
+  const n = 9, w = s / n;
+  for (let i = 0; i < n; i++) {
+    ctx.fillStyle = i % 2 ? fg : fg2;
+    ctx.save();
+    ctx.translate(s / 2, s / 2); ctx.rotate(Math.PI / 4); ctx.translate(-s, -s);
+    ctx.fillRect(i * w * 2, -s, w, s * 4);
+    ctx.fillRect(i * w * 2 - s * 2, -s, w, s * 4);
+    ctx.restore();
+  }
+}
+function paintZigzag(ctx, s, fg) {
+  ctx.strokeStyle = fg; ctx.lineWidth = s * 0.045; ctx.lineJoin = 'round';
+  const rows = 6, h = s / rows, w = s / 6;
+  for (let r = 0; r < rows; r++) {
+    ctx.beginPath();
+    const y = r * h + h / 2;
+    let up = true;
+    for (let x = 0; x <= s + w; x += w) { ctx.lineTo(x, up ? y - h * 0.35 : y + h * 0.35); up = !up; }
+    ctx.stroke();
+  }
+}
+function paintTerrazzo(ctx, s, palette) {
+  for (let i = 0; i < 120; i++) {
+    ctx.fillStyle = palette[Math.floor(Math.random() * palette.length)];
+    ctx.save();
+    ctx.translate(Math.random() * s, Math.random() * s);
+    ctx.rotate(Math.random() * Math.PI);
+    const w = s * (0.02 + Math.random() * 0.05);
+    ctx.fillRect(-w / 2, -w / 2, w, w * (0.6 + Math.random()));
+    ctx.restore();
+  }
+}
+function paintTriangles(ctx, s, fg, fg2) {
+  const n = 5, step = s / n;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    ctx.fillStyle = (i * j) % 2 ? fg : fg2;
+    ctx.beginPath();
+    const x = i * step, y = j * step;
+    ctx.moveTo(x, y + step); ctx.lineTo(x + step / 2, y); ctx.lineTo(x + step, y + step);
+    ctx.closePath(); ctx.fill();
+  }
+}
+
+const MOTIFS = ['squiggle', 'dots', 'stripes', 'zigzag', 'terrazzo', 'triangles'];
+
+function makeMemphisTexture(seedColor) {
+  const s = 512;
+  const c = makeCanvas(s);
+  const ctx = c.getContext('2d');
+  const bg = seedColor || pick(MEMPHIS_PALETTE);
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, s, s);
+  const fg = pick(MEMPHIS_PALETTE, bg);
+  const fg2 = pick(MEMPHIS_PALETTE, bg);
+  const motif = MOTIFS[Math.floor(Math.random() * MOTIFS.length)];
+  switch (motif) {
+    case 'squiggle':  paintSquiggle(ctx, s, fg); break;
+    case 'dots':      paintDots(ctx, s, fg, fg2); break;
+    case 'stripes':   paintStripes(ctx, s, fg, fg2); break;
+    case 'zigzag':    paintZigzag(ctx, s, fg); break;
+    case 'terrazzo':  paintTerrazzo(ctx, s, MEMPHIS_PALETTE); break;
+    case 'triangles': paintTriangles(ctx, s, fg, fg2); break;
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { bg, motif };
+  return tex;
+}
+
+// Solid bold cap material color, complementary to the skin
+function memphisCapColor(skinTex) {
+  return pick(MEMPHIS_PALETTE, skinTex.userData.bg);
+}
+
+// ----------------------------------------------------------------------------
+// State: five points on the polar grid.
+//   angle  : radians around the grid
+//   radius : 0..GRID_RADIUS (snapped to rings when params.snap)
+//   height : cylinder height along +Z
+//   capR   : cylinder radius
+// ----------------------------------------------------------------------------
+const params = {
+  snapToGrid: false,
+  showGrid: true,
+  showCylinders: true,
+  showHandles: true,
+  // connector / organic controls
+  connect: true,
+  connectorType: 'polygon', // 'tube' | 'polygon' | 'flower'
+  // flower controls
+  petalWidth: 0.95,         // petal fatness
+  petalLift: 0.55,          // fraction of the cylinder height the petal tip reaches
+  petalArch: 0.4,           // upward arch of the petal mid-section
+  pistilSize: 1.2,          // radius of the central pistil dome
+  // tent (Frei Otto tensile membrane) controls
+  tentSag: 0.1,             // downward billow between supports (low = taut)
+  tentStakePush: 0.25,      // push stakes out by this fraction of the grid diameter
+  tentSmooth: 3,            // subdivision-style smoothing passes on the canopy
+  polygonExpand: 0.35,      // grow polygon past the points so cylinders are inset
+  polygonHeight: 0.65,      // multiplier on the cylinder-driven top heights
+  polygonColor: '#2b2b2b',  // fill/wire color of the polygon mesh
+  polygonWireframe: false,  // render the polygon as wireframe
+  tension: 0.5,        // catmull-rom tension
+  tubeRadius: 0.55,
+  tubeSegments: 220,
+  wobble: 0.35,        // organic perturbation amount
+  wobbleFreq: 2.2,     // perturbation frequency along the curve
+  taper: 0.45,         // how much the tube pinches between nodes
+  connectorColor: '#1b1b1b',
+  tubeWireframe: true,      // tube: wireframe vs opaque solid
+  liftToTops: true,    // route the connector through cylinder tops vs. mid-height
+  // actions
+  randomizeShape: () => { randomizeShape(); },
+  randomizeStyle: () => { randomizeStyle(); },
+  randomizeAll: () => { randomizeShape(); randomizeStyle(); },
+  reset: () => { resetPoints(); }
+};
+
+let points = [];
+
+// Per-stake randomization for the tent (10 stakes): how far each pushes out and
+// how far its angle drifts off its spoke axis. Stored so it stays stable while
+// editing; re-rolled by Randomize Shape / Reset.
+let tentStakes = [];
+function regenTentStakes() {
+  const n = SPOKES * 2;
+  tentStakes = [];
+  for (let s = 0; s < n; s++) {
+    tentStakes.push({
+      angleOffset: (Math.random() * 2 - 1) * (20 * Math.PI / 180), // ±20°
+      pushMult: 0.2 + Math.random() * 0.8                          // 0.2..1.0 of max push
+    });
+  }
+}
+
+const MAX_SEGMENTS = 5;
+
+// A single stacked segment: its own height, radius, Memphis skin + cap color.
+function makeSegment(r) {
+  const skin = makeMemphisTexture();
+  return { h: 0.8 + Math.random() * 1.0, r, skin, capColor: memphisCapColor(skin) };
+}
+
+// Derive the whole-cylinder fields the connectors use from the segment stack:
+// total height, top radius (what the canopy/petals rest on), top cap color.
+function recomputePoint(p) {
+  p.height = p.segments.reduce((a, s) => a + s.h, 0);
+  p.capR = p.segments[p.segments.length - 1].r; // top segment radius
+  p.capColor = p.segments[0].capColor;          // base segment color (handle/petal)
+}
+
+function disposePointSkins(p) {
+  p.segments.forEach(s => s.skin && s.skin.dispose());
+}
+
+// Add/remove segments from the top of the stack to reach `n` (1..MAX_SEGMENTS).
+function setSegmentCount(p, n) {
+  n = Math.max(1, Math.min(MAX_SEGMENTS, Math.round(n)));
+  while (p.segments.length > n) { const s = p.segments.pop(); s.skin && s.skin.dispose(); }
+  while (p.segments.length < n) {
+    const prev = p.segments[p.segments.length - 1];
+    p.segments.push(makeSegment(Math.max(0.3, prev.r * 0.8)));
+  }
+  recomputePoint(p);
+}
+
+function defaultPoints() {
+  const arr = [];
+  for (let i = 0; i < 5; i++) {
+    const segs = [];
+    let r = 0.9;
+    for (let s = 0; s < 3; s++) { segs.push(makeSegment(r)); r *= 0.78; } // tapered totem
+    const p = {
+      angle: (i / 5) * Math.PI * 2 + Math.PI / 2,
+      radius: GRID_RADIUS * 0.72,
+      segments: segs
+    };
+    recomputePoint(p);
+    arr.push(p);
+  }
+  return arr;
+}
+
+// ----------------------------------------------------------------------------
+// Build / rebuild geometry
+// ----------------------------------------------------------------------------
+const cylGroup = new THREE.Group();
+const handleGroup = new THREE.Group();
+const connectorGroup = new THREE.Group();
+world.add(cylGroup, connectorGroup, handleGroup);
+
+const cylinderMeshes = []; // parallels points[]
+const handleMeshes = [];
+
+function pointXY(p) {
+  return new THREE.Vector2(Math.cos(p.angle) * p.radius, Math.sin(p.angle) * p.radius);
+}
+
+function disposeGroup(g) {
+  g.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) {
+      const m = Array.isArray(o.material) ? o.material : [o.material];
+      m.forEach(mm => mm.dispose());
+    }
+  });
+  g.clear();
+}
+
+function buildCylinders() {
+  disposeGroup(cylGroup);
+  disposeGroup(handleGroup);
+  cylinderMeshes.length = 0;
+  handleMeshes.length = 0;
+
+  points.forEach((p, idx) => {
+    const xy = pointXY(p);
+    // stack the segments along +Z (the height axis); each has its own skin
+    let zBase = 0;
+    p.segments.forEach(seg => {
+      const geo = new THREE.CylinderGeometry(seg.r, seg.r, seg.h, 48, 1, false);
+      const side = new THREE.MeshStandardMaterial({ map: seg.skin, roughness: 0.55, metalness: 0.05 });
+      const cap = new THREE.MeshStandardMaterial({ color: seg.capColor, roughness: 0.4, metalness: 0.1 });
+      const mesh = new THREE.Mesh(geo, [side, cap, cap]);
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      mesh.rotation.x = Math.PI / 2;        // Y-axis cylinder -> Z-axis
+      mesh.position.set(xy.x, xy.y, zBase + seg.h / 2);
+      mesh.userData.index = idx;
+      cylGroup.add(mesh);
+      cylinderMeshes.push(mesh);
+      zBase += seg.h;
+    });
+
+    // draggable base handle sitting on the grid
+    const h = new THREE.Mesh(
+      new THREE.SphereGeometry(0.34, 24, 16),
+      new THREE.MeshStandardMaterial({ color: p.capColor, emissive: '#000', roughness: 0.3 })
+    );
+    h.position.set(xy.x, xy.y, 0.05);
+    h.userData.index = idx;
+    h.castShadow = true;
+    handleGroup.add(h);
+    handleMeshes.push(h);
+  });
+
+  cylGroup.visible = params.showCylinders;
+  handleGroup.visible = params.showHandles;
+}
+
+// Smooth, closed, optionally-wobbled curve through the cylinder nodes.
+function buildConnectorCurve() {
+  const nodePts = points.map(p => {
+    const xy = pointXY(p);
+    const z = params.liftToTops ? p.height : p.height * 0.5;
+    return new THREE.Vector3(xy.x, xy.y, z);
+  });
+  const curve = new THREE.CatmullRomCurve3(nodePts, true, 'catmullrom', params.tension);
+
+  // resample and add organic wobble in the local normal/binormal plane
+  const N = params.tubeSegments;
+  const frames = curve.computeFrenetFrames(N, true);
+  const out = [];
+  for (let i = 0; i < N; i++) {
+    const t = i / N;
+    const base = curve.getPoint(t);
+    if (params.wobble > 0) {
+      const n = frames.normals[i], b = frames.binormals[i];
+      const a = t * Math.PI * 2 * params.wobbleFreq;
+      const off1 = Math.sin(a) * Math.cos(a * 1.7);
+      const off2 = Math.cos(a * 1.3) * Math.sin(a * 0.6);
+      base.addScaledVector(n, off1 * params.wobble);
+      base.addScaledVector(b, off2 * params.wobble);
+    }
+    out.push(base);
+  }
+  return new THREE.CatmullRomCurve3(out, true, 'catmullrom', 0.5);
+}
+
+function buildConnectors() {
+  disposeGroup(connectorGroup);
+  if (!params.connect) return;
+  if (params.connectorType === 'polygon') buildPolygonConnector();
+  else if (params.connectorType === 'flower') buildFlowerConnector();
+  else if (params.connectorType === 'tent') buildTentConnector();
+  else buildTubeConnector();
+}
+
+// Mode 4 — tent: a Frei Otto-style tensile membrane. Cylinder tops are the
+// tentpoles (high points), the outer grid vertices are the ground stakes
+// (z = 0), with an optional raised center pole. A polar mesh is relaxed
+// (Laplace/Poisson smoothing with those points pinned) into a smooth,
+// minimal-surface-like canopy stretched across the supports.
+function buildTentConnector() {
+  const NR = 30;   // radial rings (denser = smoother canopy)
+  const NA = 120;  // angular divisions (multiple of spoke count so stakes land on nodes)
+  const ITER = 520;
+
+  // z field: separate center value + z[i][j] for rings i = 1..NR
+  let zCenter = 0;
+  const z = [], fixed = [];
+  for (let i = 0; i <= NR; i++) { z[i] = new Float32Array(NA); fixed[i] = new Uint8Array(NA); }
+  let fixedCenter = false;
+
+  // Ten ground stakes, one per spoke, each randomized in how far it pushes out
+  // (a fraction of tentStakePush) and up to ±20° off its spoke axis. The canopy
+  // boundary scallops through these irregular stakes (peaks at stakes, pinches
+  // back to the grid edge between them) so the top-down outline is irregular.
+  if (tentStakes.length === 0) regenTentStakes();
+  const T = Math.PI * 2;
+  const STAKE_N = tentStakes.length;
+  const stakeList = tentStakes.map((sk, s) => {
+    const ang = (s / STAKE_N) * T + Math.PI / 2 + sk.angleOffset;
+    const r = GRID_RADIUS + params.tentStakePush * sk.pushMult * 2 * GRID_RADIUS;
+    return { ang, ang2: ((ang % T) + T) % T, r };
+  });
+  const sorted = stakeList.slice().sort((p, q) => p.ang2 - q.ang2);
+  const segs = sorted.map((cur, k) => {
+    const nxt = sorted[(k + 1) % sorted.length];
+    let a1 = nxt.ang2; if (a1 <= cur.ang2) a1 += T;
+    return { a0: cur.ang2, a1, r0: cur.r, r1: nxt.r };
+  });
+  const rimRadiusAt = (ang) => {
+    const a = ((ang % T) + T) % T;
+    for (const sg of segs) {
+      let aa = a; if (aa < sg.a0) aa += T;
+      if (aa >= sg.a0 && aa < sg.a1) {
+        const t = (aa - sg.a0) / (sg.a1 - sg.a0);
+        const peak = sg.r0 + (sg.r1 - sg.r0) * t;
+        const c = Math.cos(Math.PI * t); // 1 at stakes, 0 mid-span
+        return GRID_RADIUS + (peak - GRID_RADIUS) * c * c;
+      }
+    }
+    return GRID_RADIUS;
+  };
+
+  // helpers to pin mesh nodes (used for rib ridge lines)
+  const pinAt = (ang, rr, zz) => {
+    const i = Math.round(rr / rimRadiusAt(ang) * NR);
+    const j = (((Math.round((ang / (Math.PI * 2)) * NA)) % NA) + NA) % NA;
+    if (i <= 0) { fixedCenter = true; if (zz > zCenter) zCenter = zz; return; }
+    const ii = Math.min(i, NR);
+    fixed[ii][j] = 1; z[ii][j] = zz;
+  };
+  const pinLine = (a0, r0, z0, a1, r1, z1, arch) => {
+    let da = a1 - a0; da = Math.atan2(Math.sin(da), Math.cos(da)); // shortest arc
+    for (let k = 0; k <= NR; k++) {
+      const t = k / NR;
+      pinAt(a0 + da * t, r0 + (r1 - r0) * t, z0 + (z1 - z0) * t + arch * Math.sin(Math.PI * t));
+    }
+  };
+
+  // No center pole: the canopy is stretched taut over the cylinders, with the
+  // center left free to relax (no stake or ribbing toward the center).
+  const cyl = points.map(p => ({ ang: p.angle, rad: p.radius, c: pointXY(p), r: p.capR, h: p.height }));
+
+  // Each stake is ribbed to its NEAREST cylinder (outward only, never the center).
+  stakeList.forEach(st => {
+    let best = cyl[0], bd = Infinity;
+    for (const c of cyl) {
+      const d = Math.abs(Math.atan2(Math.sin(st.ang - c.ang), Math.cos(st.ang - c.ang)));
+      if (d < bd) { bd = d; best = c; }
+    }
+    pinLine(best.ang, best.rad, best.h, st.ang, st.r, 0, 0.12 * best.h);
+  });
+
+  // cylinder cap discs prop up the canopy across their full top (flat plateau)
+  cyl.forEach(c => { if (c.c.length() <= c.r) { fixedCenter = true; zCenter = Math.max(zCenter, c.h); } });
+  for (let i = 1; i <= NR; i++) {
+    for (let j = 0; j < NA; j++) {
+      const ang = (j / NA) * Math.PI * 2;
+      const rr = (i / NR) * rimRadiusAt(ang);
+      const nx = Math.cos(ang) * rr, ny = Math.sin(ang) * rr;
+      for (const c of cyl) {
+        const dx = nx - c.c.x, dy = ny - c.c.y;
+        if (dx * dx + dy * dy <= c.r * c.r) { fixed[i][j] = 1; z[i][j] = c.h; }
+      }
+    }
+  }
+
+  // pin the exact stake nodes to the ground
+  stakeList.forEach(st => pinAt(st.ang, st.r, 0));
+
+  // relax (Gauss-Seidel). The per-iteration subtraction adds a gravity-like
+  // billow (Poisson term) so the membrane sags between supports.
+  const sag = params.tentSag * 0.02; // scaled for the denser grid
+  for (let it = 0; it < ITER; it++) {
+    if (!fixedCenter) {
+      let s = 0; for (let j = 0; j < NA; j++) s += z[1][j];
+      zCenter = s / NA - sag;
+    }
+    for (let i = 1; i <= NR; i++) {
+      for (let j = 0; j < NA; j++) {
+        if (fixed[i][j]) continue;
+        const jm = (j - 1 + NA) % NA, jp = (j + 1) % NA;
+        let sum = z[i][jm] + z[i][jp], cnt = 2;
+        if (i === 1) { sum += zCenter; cnt++; } else { sum += z[i - 1][j]; cnt++; }
+        if (i < NR) { sum += z[i + 1][j]; cnt++; }
+        z[i][j] = sum / cnt - sag;
+      }
+    }
+  }
+  // keep the membrane on/above the ground
+  if (zCenter < 0) zCenter = 0;
+  for (let i = 1; i <= NR; i++) for (let j = 0; j < NA; j++) if (z[i][j] < 0) z[i][j] = 0;
+
+  // Node positions (x,y,z). XY follow the scalloped boundary; Z is the relaxed
+  // membrane. We then run a subdivision-style Laplacian smoothing over the full
+  // positions of FREE nodes (structural nodes — stakes, ribs, caps, center —
+  // stay locked) to round off the jagged edges and creases.
+  const Px = [], Py = [], Pz = [];
+  for (let i = 0; i <= NR; i++) { Px[i] = new Float32Array(NA); Py[i] = new Float32Array(NA); Pz[i] = new Float32Array(NA); }
+  for (let i = 1; i <= NR; i++) {
+    for (let j = 0; j < NA; j++) {
+      const ang = (j / NA) * Math.PI * 2;
+      const rr = (i / NR) * rimRadiusAt(ang);
+      Px[i][j] = Math.cos(ang) * rr; Py[i][j] = Math.sin(ang) * rr; Pz[i][j] = z[i][j];
+    }
+  }
+  let cX = 0, cY = 0, cZ = zCenter;
+  const passes = Math.round(params.tentSmooth);
+  for (let p = 0; p < passes; p++) {
+    for (let i = 1; i <= NR; i++) {
+      for (let j = 0; j < NA; j++) {
+        if (fixed[i][j]) continue;
+        const jm = (j - 1 + NA) % NA, jp = (j + 1) % NA;
+        let sx = Px[i][jm] + Px[i][jp], sy = Py[i][jm] + Py[i][jp], sz = Pz[i][jm] + Pz[i][jp], cnt = 2;
+        if (i === 1) { sx += cX; sy += cY; sz += cZ; cnt++; }
+        else { sx += Px[i - 1][j]; sy += Py[i - 1][j]; sz += Pz[i - 1][j]; cnt++; }
+        if (i < NR) { sx += Px[i + 1][j]; sy += Py[i + 1][j]; sz += Pz[i + 1][j]; cnt++; }
+        Px[i][j] = sx / cnt; Py[i][j] = sy / cnt; Pz[i][j] = sz / cnt;
+      }
+    }
+  }
+
+  // build geometry: center node + ring nodes
+  const positions = [], indices = [];
+  positions.push(cX, cY, cZ); // index 0 = center
+  const idx = (i, j) => 1 + (i - 1) * NA + ((j % NA) + NA) % NA;
+  for (let i = 1; i <= NR; i++) {
+    for (let j = 0; j < NA; j++) positions.push(Px[i][j], Py[i][j], Pz[i][j]);
+  }
+  for (let j = 0; j < NA; j++) indices.push(0, idx(1, j), idx(1, j + 1)); // center fan
+  for (let i = 1; i < NR; i++) {
+    for (let j = 0; j < NA; j++) {
+      const a = idx(i, j), b = idx(i + 1, j), c = idx(i + 1, j + 1), d = idx(i, j + 1);
+      indices.push(a, b, d, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    color: params.polygonColor, roughness: 0.7, metalness: 0.0,
+    side: THREE.DoubleSide, wireframe: params.polygonWireframe
+  }));
+  connectorGroup.add(mesh);
+}
+
+// Mode 3 — flower: the grid center is the pistil and each cylinder marks a
+// petal tip. Five organic petals fan out from the center, each sloping up
+// toward its cylinder (a taller cylinder lifts its petal higher). Each petal
+// is colored by its cylinder's cap color; the pistil uses the polygon color.
+function buildFlowerConnector() {
+  // central pistil dome (oriented so it rises along the height axis +Z)
+  const pistil = new THREE.Mesh(
+    new THREE.SphereGeometry(params.pistilSize, 36, 18, 0, Math.PI * 2, 0, Math.PI / 2),
+    new THREE.MeshStandardMaterial({
+      color: params.polygonColor, roughness: 0.5, metalness: 0.05,
+      side: THREE.DoubleSide, wireframe: params.polygonWireframe
+    })
+  );
+  pistil.rotation.x = Math.PI / 2;
+  connectorGroup.add(pistil);
+
+  const nU = 28, nV = 14;
+  points.forEach((p) => {
+    const a = p.angle, r = p.radius;
+    const dx = Math.cos(a), dy = Math.sin(a);   // outward direction
+    const nx = -Math.sin(a), ny = Math.cos(a);  // across-width direction
+    const tipZ = p.height * params.petalLift;
+    const baseZ = params.pistilSize * 0.35;
+    const maxHalf = r * 0.5 * params.petalWidth;
+
+    const positions = [], indices = [];
+    for (let iu = 0; iu <= nU; iu++) {
+      const u = iu / nU;
+      const along = r * u;
+      const w = Math.pow(Math.sin(Math.PI * u), 0.6); // 0 at base & tip, widest mid
+      let half = maxHalf * w;
+      if (params.wobble > 0) half *= 1 + 0.25 * params.wobble * Math.sin(u * Math.PI * params.wobbleFreq * 2);
+      const ease = u * u * (3 - 2 * u);
+      const zc = baseZ + (tipZ - baseZ) * ease + params.petalArch * Math.sin(Math.PI * u) * (0.4 * r);
+      for (let iv = 0; iv <= nV; iv++) {
+        const vt = (iv / nV) * 2 - 1;             // -1..1 across the petal width
+        const cx = dx * along + nx * half * vt;
+        const cy = dy * along + ny * half * vt;
+        const cup = 0.18 * half * (vt * vt);      // gentle cupped cross-section
+        positions.push(cx, cy, zc - cup);
+      }
+    }
+    for (let iu = 0; iu < nU; iu++) {
+      for (let iv = 0; iv < nV; iv++) {
+        const A = iu * (nV + 1) + iv;
+        const B = (iu + 1) * (nV + 1) + iv;
+        const C = (iu + 1) * (nV + 1) + (iv + 1);
+        const D = iu * (nV + 1) + (iv + 1);
+        indices.push(A, B, D, B, C, D);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: p.capColor, roughness: 0.55, metalness: 0.05,
+      side: THREE.DoubleSide, wireframe: params.polygonWireframe
+    }));
+    connectorGroup.add(mesh);
+  });
+}
+
+// Mode 1 — organic enclosing polygon: the points are vertices of a smooth,
+// closed shape grown outward from the centroid so the cylinders sit inset.
+// The top surface height is interpolated from the five cylinder heights
+// (inverse-distance weighting), giving an organically shaped top that peaks
+// at each cylinder and dips between them. The sides drop straight to z=0.
+function buildPolygonConnector() {
+  const cen = new THREE.Vector2();
+  const xy = points.map(pointXY);
+  xy.forEach(p => cen.add(p));
+  cen.multiplyScalar(1 / xy.length);
+
+  // grow each point outward from the centroid by (1 + expand)
+  const grown = xy.map(p => p.clone().sub(cen).multiplyScalar(1 + params.polygonExpand).add(cen));
+  const v3 = grown.map(p => new THREE.Vector3(p.x, p.y, 0));
+  const curve = new THREE.CatmullRomCurve3(v3, true, 'catmullrom', params.tension);
+
+  const N = 160;
+  const outline = [];
+  for (let i = 0; i < N; i++) {
+    const t = i / N;
+    const p = curve.getPoint(t);
+    if (params.wobble > 0) {
+      // perturb radially from the centroid for an organic edge
+      const dir = new THREE.Vector2(p.x - cen.x, p.y - cen.y).normalize();
+      const a = t * Math.PI * 2 * params.wobbleFreq;
+      const off = Math.sin(a) * Math.cos(a * 1.7) * params.wobble;
+      p.x += dir.x * off; p.y += dir.y * off;
+    }
+    outline.push(new THREE.Vector2(p.x, p.y));
+  }
+
+  // height field driven by the cylinder heights — inverse-distance weighting
+  // so the top rises to each cylinder's height and blends between them.
+  const scale = params.polygonHeight; // overall top-height multiplier
+  const heightAt = (x, y) => {
+    let num = 0, den = 0;
+    for (const pt of points) {
+      const pp = pointXY(pt);
+      const d2 = (x - pp.x) * (x - pp.x) + (y - pp.y) * (y - pp.y);
+      if (d2 < 1e-5) return pt.height * scale;
+      const w = 1 / (d2 * d2); // sharp-ish falloff -> distinct peaks per cylinder
+      num += w * pt.height; den += w;
+    }
+    return (num / den) * scale;
+  };
+
+  // Build a solid: top center + top outline (varying z), bottom center + bottom
+  // outline (z=0), joined by a top fan, a bottom fan, and side walls.
+  const positions = [];
+  const indices = [];
+  positions.push(cen.x, cen.y, heightAt(cen.x, cen.y));        // 0: top center
+  for (const o of outline) positions.push(o.x, o.y, heightAt(o.x, o.y)); // 1..N: top outline
+  const botCenter = N + 1;
+  positions.push(cen.x, cen.y, 0);                              // N+1: bottom center
+  for (const o of outline) positions.push(o.x, o.y, 0);         // N+2..2N+1: bottom outline
+
+  const topIdx = i => 1 + (i % N);
+  const botIdx = i => (N + 2) + (i % N);
+
+  for (let i = 0; i < N; i++) indices.push(0, topIdx(i), topIdx(i + 1));            // top cap
+  for (let i = 0; i < N; i++) indices.push(botCenter, botIdx(i + 1), botIdx(i));    // bottom cap
+  for (let i = 0; i < N; i++) {                                                      // side walls
+    const a = topIdx(i), b = topIdx(i + 1), c = botIdx(i + 1), d = botIdx(i);
+    indices.push(a, d, b, b, d, c);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: params.polygonColor,
+    roughness: 0.6,
+    metalness: 0.05,
+    side: THREE.DoubleSide,
+    wireframe: params.polygonWireframe
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true; mesh.receiveShadow = true;
+  connectorGroup.add(mesh);
+}
+
+// Mode 2 — wireframe tube routed through the points (original behavior).
+function buildTubeConnector() {
+  const curve = buildConnectorCurve();
+
+  // taper the tube radius between nodes for an "organic", pinched look
+  const baseRadius = params.tubeRadius;
+  const tubularSegments = params.tubeSegments;
+  const radialSegments = 12;
+
+  // Build a custom tube so we can vary the radius along the path.
+  const tubeGeo = makeVariableTube(curve, tubularSegments, radialSegments, (t) => {
+    const pinch = 1 - params.taper * (0.5 + 0.5 * Math.cos(t * Math.PI * 2 * points.length));
+    return baseRadius * pinch;
+  });
+
+  // Single-color connector: wireframe, or an opaque solid (no transparency).
+  const mat = params.tubeWireframe
+    ? new THREE.MeshBasicMaterial({ color: params.connectorColor, wireframe: true })
+    : new THREE.MeshStandardMaterial({
+        color: params.connectorColor, roughness: 0.5, metalness: 0.05, side: THREE.DoubleSide
+      });
+  const mesh = new THREE.Mesh(tubeGeo, mat);
+  connectorGroup.add(mesh);
+}
+
+// Variable-radius tube geometry along an arbitrary curve.
+function makeVariableTube(curve, tubularSegments, radialSegments, radiusFn) {
+  const frames = curve.computeFrenetFrames(tubularSegments, true);
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+  const P = new THREE.Vector3();
+
+  for (let i = 0; i <= tubularSegments; i++) {
+    const t = i / tubularSegments;
+    curve.getPointAt(t % 1, P);
+    const N = frames.normals[i % tubularSegments];
+    const B = frames.binormals[i % tubularSegments];
+    const r = radiusFn(t);
+    for (let j = 0; j <= radialSegments; j++) {
+      const v = (j / radialSegments) * Math.PI * 2;
+      const sin = Math.sin(v), cos = -Math.cos(v);
+      const nx = cos * N.x + sin * B.x;
+      const ny = cos * N.y + sin * B.y;
+      const nz = cos * N.z + sin * B.z;
+      positions.push(P.x + r * nx, P.y + r * ny, P.z + r * nz);
+      normals.push(nx, ny, nz);
+      uvs.push(i / tubularSegments, j / radialSegments);
+    }
+  }
+  for (let i = 1; i <= tubularSegments; i++) {
+    for (let j = 1; j <= radialSegments; j++) {
+      const a = (radialSegments + 1) * (i - 1) + (j - 1);
+      const b = (radialSegments + 1) * i + (j - 1);
+      const c = (radialSegments + 1) * i + j;
+      const d = (radialSegments + 1) * (i - 1) + j;
+      indices.push(a, b, d, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setIndex(indices);
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  return geo;
+}
+
+function rebuildAll() {
+  buildCylinders();
+  buildConnectors();
+}
+
+// ----------------------------------------------------------------------------
+// Randomizers
+// ----------------------------------------------------------------------------
+function snap(value, step) { return Math.round(value / step) * step; }
+
+function randomizeShape() {
+  points.forEach((p, i) => {
+    // bias toward the 5 spokes but allow drift
+    const spoke = Math.floor(Math.random() * SPOKES);
+    p.angle = (spoke / SPOKES) * Math.PI * 2 + Math.PI / 2 + (Math.random() - 0.5) * 0.5;
+    p.radius = (1 + Math.floor(Math.random() * RINGS)) * RING_STEP * (0.85 + Math.random() * 0.25);
+    p.radius = Math.min(p.radius, GRID_RADIUS);
+    // rebuild a fresh randomized segment stack (1..MAX_SEGMENTS)
+    disposePointSkins(p);
+    const n = 1 + Math.floor(Math.random() * MAX_SEGMENTS);
+    p.segments = [];
+    let r = 0.55 + Math.random() * 0.7;
+    for (let s = 0; s < n; s++) {
+      const seg = makeSegment(r);
+      seg.h = 0.6 + Math.random() * 1.4;
+      p.segments.push(seg);
+      r = Math.max(0.3, r * (0.7 + Math.random() * 0.45)); // taper, sometimes widen
+    }
+    recomputePoint(p);
+  });
+  params.tension = 0.3 + Math.random() * 0.5;
+  params.wobble = Math.random() * 0.7;
+  params.wobbleFreq = 1.2 + Math.random() * 3;
+  params.taper = Math.random() * 0.7;
+  params.tubeRadius = 0.35 + Math.random() * 0.5;
+  regenTentStakes(); // re-roll tent stake push/angle randomization
+  rebuildAll();
+  buildGUI(); // segment counts changed -> rebuild the per-point controls
+}
+
+function randomizeStyle() {
+  points.forEach(p => {
+    p.segments.forEach(seg => {
+      seg.skin && seg.skin.dispose();
+      seg.skin = makeMemphisTexture();
+      seg.capColor = memphisCapColor(seg.skin);
+    });
+    recomputePoint(p);
+  });
+  rebuildAll();
+  refreshGUI();
+}
+
+function resetPoints() {
+  points.forEach(disposePointSkins);
+  points = defaultPoints();
+  Object.assign(params, {
+    tension: 0.5, tubeRadius: 0.55, wobble: 0.35, wobbleFreq: 2.2,
+    taper: 0.45, connectorColor: '#1b1b1b', tubeWireframe: true, connect: true, liftToTops: true,
+    connectorType: 'polygon', polygonExpand: 0.35, polygonHeight: 0.65,
+    polygonColor: '#2b2b2b', polygonWireframe: false,
+    petalWidth: 0.95, petalLift: 0.55, petalArch: 0.4, pistilSize: 1.2,
+    tentSag: 0.1, tentStakePush: 0.25, tentSmooth: 3
+  });
+  rebuildAll();
+  buildGUI();
+}
+
+// ----------------------------------------------------------------------------
+// GUI
+// ----------------------------------------------------------------------------
+let gui, pointFolders = [];
+function buildGUI() {
+  if (gui) gui.destroy();
+  gui = new GUI({ title: 'BUILDER CONTROLS' });
+  pointFolders = [];
+
+  const fShape = gui.addFolder('Generative');
+  fShape.add(params, 'randomizeAll').name('🎲 Randomize All');
+  fShape.add(params, 'randomizeShape').name('Randomize Shape');
+  fShape.add(params, 'randomizeStyle').name('Randomize Style');
+  fShape.add(params, 'reset').name('Reset');
+
+  const fView = gui.addFolder('Views (flat)');
+  const views = {
+    free:   () => setView('free'),
+    top:    () => setView('top'),
+    bottom: () => setView('bottom'),
+    left:   () => setView('left'),
+    right:  () => setView('right')
+  };
+  fView.add(views, 'free').name('Free (perspective)');
+  fView.add(views, 'top').name('Top');
+  fView.add(views, 'bottom').name('Bottom');
+  fView.add(views, 'left').name('Left');
+  fView.add(views, 'right').name('Right');
+
+  const fConn = gui.addFolder('Organic Connectors');
+  fConn.add(params, 'connect').name('show connectors').onChange(buildConnectors);
+  fConn.add(params, 'connectorType', ['polygon', 'flower', 'tent', 'tube']).name('type').onChange(buildConnectors).listen();
+  fConn.add(params, 'polygonExpand', 0, 0.5, 0.01).name('polygon expand').onChange(buildConnectors).listen();
+  fConn.add(params, 'polygonHeight', 0.2, 1.5, 0.05).name('top height scale').onChange(buildConnectors).listen();
+  fConn.addColor(params, 'polygonColor').name('mesh color (poly/flower/tent)').onChange(buildConnectors).listen();
+  fConn.add(params, 'polygonWireframe').name('mesh wireframe (poly/flower/tent)').onChange(buildConnectors).listen();
+  fConn.add(params, 'petalWidth', 0.2, 1.5, 0.05).name('flower: petal width').onChange(buildConnectors).listen();
+  fConn.add(params, 'petalLift', 0, 1, 0.02).name('flower: petal lift').onChange(buildConnectors).listen();
+  fConn.add(params, 'petalArch', 0, 1, 0.02).name('flower: petal arch').onChange(buildConnectors).listen();
+  fConn.add(params, 'pistilSize', 0.3, 2.5, 0.05).name('flower: pistil size').onChange(buildConnectors).listen();
+  fConn.add(params, 'tentSag', 0, 1, 0.02).name('tent: membrane sag').onChange(buildConnectors).listen();
+  fConn.add(params, 'tentStakePush', 0, 0.6, 0.01).name('tent: stake push').onChange(buildConnectors).listen();
+  fConn.add(params, 'tentSmooth', 0, 8, 1).name('tent: smoothing').onChange(buildConnectors).listen();
+  fConn.add(params, 'liftToTops').name('tube: via tops').onChange(buildConnectors);
+  fConn.add(params, 'tension', 0, 1, 0.01).name('curve tension').onChange(buildConnectors).listen();
+  fConn.add(params, 'tubeRadius', 0.1, 1.4, 0.01).name('tube radius').onChange(buildConnectors).listen();
+  fConn.add(params, 'taper', 0, 0.9, 0.01).name('organic pinch').onChange(buildConnectors).listen();
+  fConn.add(params, 'wobble', 0, 1.2, 0.01).name('wobble amount').onChange(buildConnectors).listen();
+  fConn.add(params, 'wobbleFreq', 0.5, 6, 0.1).name('wobble freq').onChange(buildConnectors).listen();
+  fConn.addColor(params, 'connectorColor').name('tube color').onChange(buildConnectors).listen();
+  fConn.add(params, 'tubeWireframe').name('tube wireframe').onChange(buildConnectors).listen();
+  fConn.add(params, 'tubeSegments', 60, 400, 10).name('smoothness').onChange(buildConnectors);
+
+  const fGrid = gui.addFolder('Grid');
+  fGrid.add(params, 'showGrid').name('show grid').onChange(v => { gridGroup.visible = v; });
+  fGrid.add(params, 'showCylinders').name('show cylinders').onChange(v => { cylGroup.visible = v; });
+  fGrid.add(params, 'showHandles').name('show points').onChange(v => { handleGroup.visible = v; });
+  fGrid.add(params, 'snapToGrid').name('snap to rings');
+
+  const fPts = gui.addFolder('Points (cylinders)');
+  points.forEach((p, i) => {
+    const f = fPts.addFolder(`Point ${i + 1}`);
+    f.add(p, 'angle', 0, Math.PI * 2, 0.01).name('angle').onChange(() => { onPointChanged(); }).listen();
+    f.add(p, 'radius', 0, GRID_RADIUS, 0.01).name('radius').onChange(() => { onPointChanged(); }).listen();
+    const segState = { count: p.segments.length };
+    f.add(segState, 'count', 1, MAX_SEGMENTS, 1).name('segments').onChange(v => {
+      setSegmentCount(p, v); rebuildAll(); buildGUI();
+    });
+    p.segments.forEach((seg, si) => {
+      const sf = f.addFolder(`Seg ${si + 1} (base→top)`);
+      sf.add(seg, 'h', 0.2, 3, 0.05).name('height').onChange(() => { recomputePoint(p); onPointChanged(); }).listen();
+      sf.add(seg, 'r', 0.2, 1.8, 0.05).name('radius').onChange(() => { recomputePoint(p); onPointChanged(); }).listen();
+      sf.close();
+    });
+    f.close();
+    pointFolders.push(f);
+  });
+  fPts.close();
+}
+
+function onPointChanged() {
+  if (params.snapToGrid) {
+    points.forEach(p => { p.radius = THREE.MathUtils.clamp(snap(p.radius, RING_STEP), 0, GRID_RADIUS); });
+  }
+  rebuildAll();
+}
+
+function refreshGUI() {
+  // controllers use .listen(); just ensure displays update
+  if (gui) gui.controllersRecursive().forEach(c => c.updateDisplay());
+}
+
+// ----------------------------------------------------------------------------
+// Pointer dragging of base handles on the XY grid plane
+// ----------------------------------------------------------------------------
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let dragging = null; // index
+const dragPlane = new THREE.Plane(); // world-space plane aligned with the grid
+const planePoint = new THREE.Vector3();
+
+function setPointerFromEvent(e) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (!params.showHandles) return;
+  setPointerFromEvent(e);
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(handleMeshes, false);
+  if (hits.length) {
+    dragging = hits[0].object.userData.index;
+    controls.enabled = false;
+    // grid plane in world space is the XY plane of `world` -> world Y=0 after tilt
+    dragPlane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 0));
+    renderer.domElement.setPointerCapture(e.pointerId);
+  }
+});
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (dragging === null) return;
+  setPointerFromEvent(e);
+  raycaster.setFromCamera(pointer, camera);
+  if (raycaster.ray.intersectPlane(dragPlane, planePoint)) {
+    // convert world hit -> model XY (undo world tilt: model (x,y,z) -> world (x, z, -y))
+    // world point (X, 0, Z) corresponds to model x = X, y = -Z
+    const mx = planePoint.x;
+    const my = -planePoint.z;
+    let r = Math.hypot(mx, my);
+    let a = Math.atan2(my, mx);
+    r = THREE.MathUtils.clamp(r, 0, GRID_RADIUS);
+    if (params.snapToGrid) r = THREE.MathUtils.clamp(snap(r, RING_STEP), 0, GRID_RADIUS);
+    const p = points[dragging];
+    p.angle = (a + Math.PI * 2) % (Math.PI * 2);
+    p.radius = r;
+    rebuildAll();
+  }
+});
+
+function endDrag(e) {
+  if (dragging !== null) {
+    dragging = null;
+    controls.enabled = true;
+    refreshGUI();
+    try { renderer.domElement.releasePointerCapture(e.pointerId); } catch (_) {}
+  }
+}
+renderer.domElement.addEventListener('pointerup', endDrag);
+renderer.domElement.addEventListener('pointercancel', endDrag);
+
+// hover cursor feedback
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (dragging !== null) return;
+  setPointerFromEvent(e);
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(handleMeshes, false);
+  renderer.domElement.style.cursor = hits.length ? 'grab' : 'default';
+});
+
+// ----------------------------------------------------------------------------
+// Boot
+// ----------------------------------------------------------------------------
+points = defaultPoints();
+regenTentStakes();
+rebuildAll();
+buildGUI();
+
+window.addEventListener('resize', () => {
+  perspCamera.aspect = aspect();
+  perspCamera.updateProjectionMatrix();
+  updateOrtho();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
